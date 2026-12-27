@@ -352,6 +352,7 @@
           <button class="tab" id="tabQr" onclick="switchTab('qr')">Создать QR</button>
           <button class="tab" id="tabHistory" onclick="switchTab('history')">История</button>
           <button class="tab" id="tabSales" onclick="switchTab('sales')">Продажи</button>
+          <button class="tab" id="tabAccount" onclick="switchTab('account')">Выписка</button>
         </div>
 
         <!-- Invoice Tab -->
@@ -472,6 +473,45 @@
               >
                 Закрыть
               </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Account Statement Tab -->
+        <div id="accountTab" class="hidden">
+          <div class="card">
+            <h2>Счета организации</h2>
+            <button class="btn btn-secondary" onclick="loadAccounts()" style="margin-bottom: 12px">
+              Загрузить счета
+            </button>
+            <div id="accountList"><p style="color: #888; text-align: center">Нажмите «Загрузить счета»</p></div>
+          </div>
+
+          <div class="card">
+            <h2>Выписка по счёту</h2>
+            <label>AccountId</label>
+            <input type="text" id="statementAccountId" placeholder="AccountId из списка счетов" />
+            <label>Дата с</label>
+            <input type="date" id="statementDateFrom" />
+            <label>Дата по</label>
+            <input type="date" id="statementDateTo" />
+            <label>Направление</label>
+            <select id="statementDirection">
+              <option value="in">Поступления (in)</option>
+              <option value="out">Списания (out)</option>
+              <option value="all">Все (all)</option>
+            </select>
+            <button class="btn btn-primary" id="btnLoadStatement" onclick="loadStatement()">Показать выписку</button>
+            <button class="btn btn-secondary" id="btnExportStatement" onclick="exportStatement()">
+              Экспорт 1C (Windows-1251)
+            </button>
+          </div>
+
+          <div id="statementResult" class="hidden">
+            <div class="card">
+              <h2>Результат выписки</h2>
+              <div id="statementMsg" class="hidden" style="margin-bottom: 12px"></div>
+              <div id="statementContent"></div>
             </div>
           </div>
         </div>

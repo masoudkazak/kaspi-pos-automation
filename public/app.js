@@ -235,12 +235,15 @@ const switchTab = (tab) => {
   $('qrTab').classList.toggle('hidden', tab !== 'qr');
   $('historyTab').classList.toggle('hidden', tab !== 'history');
   $('salesTab').classList.toggle('hidden', tab !== 'sales');
+  $('accountTab').classList.toggle('hidden', tab !== 'account');
   $('tabInvoice').classList.toggle('active', tab === 'invoice');
   $('tabQr').classList.toggle('active', tab === 'qr');
   $('tabHistory').classList.toggle('active', tab === 'history');
   $('tabSales').classList.toggle('active', tab === 'sales');
+  $('tabAccount').classList.toggle('active', tab === 'account');
   if (tab === 'history') loadHistory();
   if (tab === 'sales') loadSales();
+  if (tab === 'account') initAccountDates();
 };
 
 // ─── Invoice ───
@@ -700,6 +703,191 @@ const createRefund = async () => {
   }
 };
 
+// ─── Account Statement ───
+
+const escapeHtml = (v) =>
+  String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+const toDateInput = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+const initAccountDates = () => {
+  const today = new Date();
+  const from = new Date(today.getTime() - 30 * 24 * 60 * 60 * 1000);
+  if (!$('statementDateFrom').value) $('statementDateFrom').value = toDateInput(from);
+  if (!$('statementDateTo').value) $('statementDateTo').value = toDateInput(today);
+};
+
+const extractList = (data) => {
+  if (Array.isArray(data)) return data;
+  if (data && typeof data === 'object') {
+    for (const key of ['Items', 'Accounts', 'List', 'Statements', 'Operations', 'Rows']) {
+      if (Array.isArray(data[key])) return data[key];
+    }
+  }
+  return null;
+};
+
+const isApiError = (resp) => resp?.StatusCode !== undefined && resp.StatusCode !== 0;
+
+const renderRawJson = (resp) =>
+  `<pre style="background:#f5f5f5;border-radius:8px;padding:10px;font-size:12px;overflow:auto;white-space:pre-wrap;">${escapeHtml(JSON.stringify(resp, null, 2))}</pre>`;
+
+const setStatementMsg = (text, kind) => {
+  const msg = $('statementMsg');
+  msg.className = `status-bar status-${kind}`;
+  msg.textContent = text;
+  msg.classList.remove('hidden');
+};
+
+const loadAccounts = async () => {
+  const list = $('accountList');
+  list.innerHTML =
+    '<p style="text-align:center;color:#888;">Загрузка...<span class="loader" style="border-color:#888;border-top-color:transparent;"></span></p>';
+  try {
+    const resp = await apiFetch('/api/account/list');
+    if (isApiError(resp)) {
+      list.innerHTML = `<div class="status-bar status-err">${escapeHtml(resp.Description || resp.Message || `Ошибка ${resp.StatusCode}`)}</div>${renderRawJson(resp)}`;
+      return;
+    }
+    const accounts = extractList(resp.Data) || extractList(resp);
+    if (!accounts || !accounts.length) {
+      list.innerHTML = `<p style="color:#888;">Счета не найдены. Ответ API:</p>${renderRawJson(resp)}`;
+      return;
+    }
+    let html = '';
+    for (const a of accounts) {
+      const id = a.AccountId ?? a.Id ?? a.AccountID ?? a.accountId ?? a.id ?? '';
+      const iban = a.Iban ?? a.IBAN ?? a.IbanNumber ?? '—';
+      const currency = a.Currency ?? a.CurrencyCode ?? '—';
+      const balance = a.Balance ?? a.AvailableBalance ?? a.Amount ?? '—';
+      html += `<div class="op-item account-pick" data-account-id="${escapeHtml(id)}">
+        <div class="op-row">
+          <div>
+            <div class="op-name">${escapeHtml(iban)}</div>
+            <div class="op-date">${escapeHtml(id)}</div>
+          </div>
+          <div style="text-align:right;">
+            <div class="op-amount">${escapeHtml(balance)} ${escapeHtml(currency)}</div>
+          </div>
+        </div>
+      </div>`;
+    }
+    html += `<details style="margin-top:12px;"><summary style="cursor:pointer;font-size:13px;color:#888;">Сырой ответ API</summary>${renderRawJson(resp)}</details>`;
+    list.innerHTML = html;
+    list.querySelectorAll('.account-pick').forEach((el) => {
+      el.addEventListener('click', () => {
+        $('statementAccountId').value = el.dataset.accountId;
+      });
+    });
+  } catch (e) {
+    list.innerHTML = `<p style="color:#c62828;">Ошибка: ${escapeHtml(e.message)}</p>`;
+  }
+};
+
+const renderStatementItems = (items) => {
+  if (!items || !items.length) return '<p style="color:#888;text-align:center;">Операций за период нет</p>';
+  let html = '';
+  for (const op of items) {
+    const fields = [
+      ['Дата', op.Date ?? op.OperationDate ?? op.ValueDate],
+      ['Сумма', op.Amount ?? op.Sum],
+      ['Плательщик', op.PayerName ?? op.Payer ?? op.CounterpartyName],
+      ['БИН плательщика', op.PayerBin ?? op.PayerIin],
+      ['Назначение', op.Purpose ?? op.PaymentPurpose ?? op.Comment],
+      ['OperationId', op.OperationId ?? op.Id],
+      ['Документ', op.DocumentNumber ?? op.DocNumber],
+    ];
+    let rows = '';
+    for (const [label, value] of fields) {
+      if (value != null && value !== '')
+        rows += `<div class="detail-row"><span class="detail-label">${label}</span><span class="detail-value">${escapeHtml(value)}</span></div>`;
+    }
+    html += `<div style="padding:8px 0;border-bottom:1px solid #f0f0f0;">${rows || escapeHtml(JSON.stringify(op))}</div>`;
+  }
+  return html;
+};
+
+const loadStatement = async () => {
+  const accountId = $('statementAccountId').value.trim();
+  const dateFrom = $('statementDateFrom').value;
+  const dateTo = $('statementDateTo').value;
+  const direction = $('statementDirection').value;
+  if (!accountId) return alert('Укажите AccountId');
+  if (!dateFrom || !dateTo) return alert('Укажите период');
+
+  const btn = $('btnLoadStatement');
+  const content = $('statementContent');
+  $('statementResult').classList.remove('hidden');
+  $('statementMsg').classList.add('hidden');
+  content.innerHTML =
+    '<p style="text-align:center;color:#888;">Загрузка...<span class="loader" style="border-color:#888;border-top-color:transparent;"></span></p>';
+  btn.disabled = true;
+  btn.innerHTML = 'Загрузка...<span class="loader"></span>';
+  try {
+    const resp = await apiPost('/api/account/statement', { accountId, dateFrom, dateTo, direction });
+    if (isApiError(resp)) {
+      setStatementMsg(resp.Description || resp.Message || `Ошибка ${resp.StatusCode}`, 'err');
+      content.innerHTML = renderRawJson(resp);
+    } else {
+      const items = extractList(resp.Data) || extractList(resp);
+      if (items) setStatementMsg(`Операций: ${items.length}`, 'ok');
+      content.innerHTML = `${items ? renderStatementItems(items) : ''}<details style="margin-top:12px;" ${items ? '' : 'open'}><summary style="cursor:pointer;font-size:13px;color:#888;">Сырой ответ API</summary>${renderRawJson(resp)}</details>`;
+    }
+  } catch (e) {
+    setStatementMsg(`Ошибка: ${e.message}`, 'err');
+    content.innerHTML = '';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Показать выписку';
+  }
+};
+
+const exportStatement = async () => {
+  const accountId = $('statementAccountId').value.trim();
+  const dateFrom = $('statementDateFrom').value;
+  const dateTo = $('statementDateTo').value;
+  if (!accountId) return alert('Укажите AccountId');
+  if (!dateFrom || !dateTo) return alert('Укажите период');
+
+  const btn = $('btnExportStatement');
+  $('statementResult').classList.remove('hidden');
+  $('statementMsg').classList.add('hidden');
+  btn.disabled = true;
+  btn.innerHTML = 'Экспорт...<span class="loader"></span>';
+  try {
+    const params = new URLSearchParams({ accountId, dateFrom, dateTo, format: '1c' });
+    const resp = await fetch(`${API}/api/account/statement/export?${params}`, { headers: sessionHeaders() });
+    const contentType = resp.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const json = await resp.json();
+      if (isApiError(json)) {
+        setStatementMsg(json.Description || json.Message || `Ошибка ${json.StatusCode}`, 'err');
+      } else {
+        setStatementMsg('Экспорт недоступен или API вернул JSON', 'warn');
+      }
+      $('statementContent').innerHTML = renderRawJson(json);
+      return;
+    }
+    const blob = await resp.blob();
+    const filename = `statement_${accountId}_${dateFrom}_${dateTo}.txt`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setStatementMsg(`Файл ${filename} скачан (1CClientBankExchange, Windows-1251)`, 'ok');
+  } catch (e) {
+    setStatementMsg(`Ошибка: ${e.message}`, 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Экспорт 1C (Windows-1251)';
+  }
+};
+
 // ─── Expose to HTML onclick handlers ───
 
 Object.assign(window, {
@@ -719,6 +907,9 @@ Object.assign(window, {
   loadSales,
   showSalesDetail,
   createRefund,
+  loadAccounts,
+  loadStatement,
+  exportStatement,
 });
 
 // ─── Init ───
